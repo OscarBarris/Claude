@@ -1,0 +1,24 @@
+{
+  "name": "Up & Down the River",
+  "short_name": "Up & Down",
+  "description": "Score tracker for the card game Up & Down the River",
+  "start_url": "./river-scores.html",
+  "display": "standalone",
+  "background_color": "#F5F2EE",
+  "theme_color": "#3B6D11",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

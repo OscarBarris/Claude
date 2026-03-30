@@ -1,0 +1,910 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Up &amp; Down the River</title>
+
+  <!-- PWA Manifest -->
+  <link rel="manifest" href="manifest.json" />
+
+  <!-- iOS PWA -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Up &amp; Down" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+
+  <!-- Android / browser chrome colour -->
+  <meta name="theme-color" content="#3B6D11" />
+
+  <!-- CDN dependencies -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap');
+    *, *::before, *::after { box-sizing: border-box; }
+    body { font-family: 'Inter', system-ui, sans-serif; background: #F5F2EE; margin: 0; min-height: 100vh; }
+    button { cursor: pointer; font-family: inherit; border: none; background: none; }
+    input { font-family: inherit; outline: none; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    /* Setup screen stacks vertically on mobile, side-by-side on wide screens */
+    .setup-layout { display: flex; flex-direction: column; gap: 20px; align-items: stretch; }
+    @media (min-width: 820px) {
+      .setup-layout { flex-direction: row; align-items: flex-start; }
+    }
+    /* Prevent text-size adjustment on iOS rotation */
+    html { -webkit-text-size-adjust: 100%; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo } = React;
+
+// ─── DESIGN TOKENS ────────────────────────────────────────────────────────────
+const C = {
+  bgPage:       '#F5F2EE',
+  bgPanel:      '#FAFAF8',
+  bgInput:      '#F1EFE8',
+  border:       '#E0DDD8',
+  borderInput:  '#D3D1C7',
+  muted:        '#888780',
+  primary:      '#3B6D11',
+  primaryLight: '#EAF3DE',
+  feltOuter:    '#27500A',
+  feltInner:    '#3B6D11',
+  tableBorder:  '#B4B2A9',
+  textDark:     '#2C2C2A',
+  textBody:     '#5F5E5A',
+  chipDealer:   '#E24B4A',
+  chipFirst:    '#639922',
+};
+
+// ─── CONSTANTS ────────────────────────────────────────────────────────────────
+const SUITS = [
+  { key: 'spades',   symbol: '♠', name: 'Spades',   red: false },
+  { key: 'hearts',   symbol: '♥', name: 'Hearts',   red: true  },
+  { key: 'diamonds', symbol: '♦', name: 'Diamonds', red: true  },
+  { key: 'clubs',    symbol: '♣', name: 'Clubs',    red: false },
+];
+const MIN_PLAYERS = 2, MAX_PLAYERS = 8, START_CARDS = 5;
+
+// ─── RESPONSIVE HOOK ──────────────────────────────────────────────────────────
+function useWindowWidth() {
+  const [w, setW] = useState(window.innerWidth);
+  useEffect(() => {
+    const h = () => setW(window.innerWidth);
+    window.addEventListener('resize', h);
+    return () => window.removeEventListener('resize', h);
+  }, []);
+  return w;
+}
+
+// ─── GAME LOGIC ───────────────────────────────────────────────────────────────
+function buildRoundSequence(maxCards) {
+  const seq = [];
+  for (let c = START_CARDS; c <= maxCards; c++) seq.push(c);
+  for (let c = maxCards - 1; c >= START_CARDS; c--) seq.push(c);
+  return seq;
+}
+function computeScore(bid, tricksWon) {
+  if (bid === tricksWon) return bid === 0 ? 5 : 10 + bid;
+  return tricksWon;
+}
+function biddingOrder(numPlayers, dealerIdx) {
+  return Array.from({ length: numPlayers }, (_, i) => (dealerIdx + 1 + i) % numPlayers);
+}
+function cumulativeScores(players, rounds) {
+  const totals = {};
+  players.forEach(p => (totals[p.id] = 0));
+  rounds.forEach(r => players.forEach(p => (totals[p.id] += r.scores[p.id] ?? 0)));
+  return totals;
+}
+function randomTrump() {
+  return SUITS[Math.floor(Math.random() * SUITS.length)].key;
+}
+function getPlayerPositions(n) {
+  const positions = [];
+  for (let i = 0; i < n; i++) {
+    const angle = -Math.PI / 2 + i * (2 * Math.PI / n);
+    positions.push({ x: 50 + 43 * Math.cos(angle), y: 50 + 39 * Math.sin(angle) });
+  }
+  return positions;
+}
+function ordinal(n) {
+  const s = ['th','st','nd','rd'], v = n % 100;
+  return n + (s[(v - 20) % 10] || s[v] || s[0]);
+}
+function getRankings(players, totals) {
+  const sorted = [...players].sort((a, b) => totals[b.id] - totals[a.id]);
+  const ranks = {};
+  sorted.forEach((p, i) => { ranks[p.id] = i + 1; });
+  return ranks;
+}
+
+// ─── CARD FAN ─────────────────────────────────────────────────────────────────
+function CardFan() {
+  const cx = 22, cy = 30, w = 16, h = 23;
+  return (
+    <svg width="44" height="34" viewBox="0 0 44 34">
+      {[-16, 0, 16].map((rot, i) => (
+        <rect key={i} x={cx - w/2} y={4} width={w} height={h} rx={2} ry={2}
+          fill={C.bgPanel} stroke={C.borderInput} strokeWidth={1}
+          transform={`rotate(${rot}, ${cx}, ${cy + 4})`}
+          opacity={0.5 + i * 0.25} />
+      ))}
+    </svg>
+  );
+}
+
+// ─── CHIP COMPONENTS ──────────────────────────────────────────────────────────
+function DealerChip() {
+  return (
+    <div style={{
+      width: 22, height: 22, borderRadius: '50%', background: C.chipDealer,
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      color: 'white', fontWeight: 900, fontSize: 10,
+      border: '1.5px solid rgba(255,255,255,0.35)', userSelect: 'none',
+    }}>D</div>
+  );
+}
+function FirstBidderChip() {
+  return (
+    <div style={{
+      height: 20, padding: '0 7px', borderRadius: 9999, background: C.chipFirst,
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      color: 'white', fontWeight: 900, fontSize: 9,
+      border: '1.5px solid rgba(255,255,255,0.35)', whiteSpace: 'nowrap', userSelect: 'none',
+    }}>1<sup style={{ fontSize: '0.65em', verticalAlign: 'super', lineHeight: 0 }}>st</sup></div>
+  );
+}
+
+// ─── PLAYER SEAT ──────────────────────────────────────────────────────────────
+function PlayerSeat({ player, gameData, setupMode }) {
+  if (!setupMode && gameData) {
+    return (
+      <div style={{
+        background: C.bgPanel, border: `0.5px solid ${C.border}`, borderRadius: 8,
+        padding: '5px 7px', minWidth: 72, textAlign: 'center',
+        display: 'flex', flexDirection: 'column', gap: 3,
+      }}>
+        <div style={{
+          color: C.textDark, fontSize: 10, fontWeight: 500,
+          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 80,
+        }}>{player.name || `P${player.id}`}</div>
+        <div style={{ borderTop: `0.5px solid ${C.border}`, paddingTop: 3, display: 'flex', gap: 6, justifyContent: 'center' }}>
+          {[
+            { label: 'Bid', value: gameData.bid ?? '-', color: C.primary },
+            { label: 'Won', value: gameData.phase === 'tricks' ? gameData.tricks : '—', color: C.textDark },
+            { label: 'Pts', value: gameData.total, color: C.textDark },
+          ].map(({ label, value, color }) => (
+            <div key={label} style={{ textAlign: 'center' }}>
+              <div style={{ color: C.muted, fontSize: 8, textTransform: 'uppercase', letterSpacing: '0.04em', lineHeight: 1 }}>{label}</div>
+              <div style={{ color, fontSize: 11, fontWeight: 500, lineHeight: 1.4 }}>{value}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+      <CardFan />
+      <div style={{
+        color: C.textDark, fontSize: 11, fontWeight: 500, textAlign: 'center',
+        maxWidth: 80, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      }}>{player.name || `P${player.id}`}</div>
+    </div>
+  );
+}
+
+// ─── POKER TABLE ──────────────────────────────────────────────────────────────
+function PokerTable({ players, dealerIdx, firstBidderIdx, gameData, setupMode, trumpSuit }) {
+  const n = players.length;
+  const positions = useMemo(() => getPlayerPositions(n), [n]);
+  const suit = SUITS.find(s => s.key === trumpSuit);
+  const chipOff = -40;
+
+  return (
+    <div style={{ position: 'relative', width: '100%', paddingBottom: '62%', userSelect: 'none' }}>
+      {/* Felt */}
+      <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
+        <div style={{
+          width: '62%', height: '64%', borderRadius: 9999, background: C.feltInner,
+          border: `10px solid ${C.tableBorder}`,
+          boxShadow: `inset 0 0 0 7px ${C.feltOuter}, inset 0 6px 28px rgba(0,0,0,0.2)`,
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+        }}>
+          {suit && (
+            <div style={{ background: C.feltOuter, borderRadius: 10, padding: '5px 12px', textAlign: 'center' }}>
+              <div style={{ color: '#97C459', fontSize: 9, letterSpacing: '0.08em', fontWeight: 500, textTransform: 'uppercase', lineHeight: 1 }}>Trump</div>
+              <div style={{ color: C.bgPanel, fontSize: 22, lineHeight: 1.2 }}>{suit.symbol}</div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Player seats */}
+      {players.map((p, i) => {
+        const pos = positions[i];
+        return (
+          <div key={p.id} style={{ position: 'absolute', left: `${pos.x}%`, top: `${pos.y}%`, transform: 'translate(-50%, -50%)' }}>
+            <PlayerSeat player={p} gameData={gameData ? gameData[p.id] : null} setupMode={setupMode} />
+          </div>
+        );
+      })}
+
+      {/* Dealer chip — animated overlay */}
+      <div style={{
+        position: 'absolute',
+        left: `${positions[dealerIdx].x}%`,
+        top:  `${positions[dealerIdx].y}%`,
+        transform: `translate(-50%, calc(-50% + ${chipOff}px))`,
+        transition: 'left 0.55s cubic-bezier(0.34,1.56,0.64,1), top 0.55s cubic-bezier(0.34,1.56,0.64,1)',
+        zIndex: 20, pointerEvents: 'none',
+      }}>
+        <DealerChip />
+      </div>
+
+      {/* First-bidder chip — animated overlay */}
+      <div style={{
+        position: 'absolute',
+        left: `${positions[firstBidderIdx].x}%`,
+        top:  `${positions[firstBidderIdx].y}%`,
+        transform: `translate(-50%, calc(-50% + ${chipOff}px))`,
+        transition: 'left 0.55s cubic-bezier(0.34,1.56,0.64,1), top 0.55s cubic-bezier(0.34,1.56,0.64,1)',
+        zIndex: 20, pointerEvents: 'none',
+      }}>
+        <FirstBidderChip />
+      </div>
+    </div>
+  );
+}
+
+// ─── NUMBER PICKER ────────────────────────────────────────────────────────────
+function NumberPicker({ value, min = 0, max, onChange, mobile = false }) {
+  const sz = mobile ? 44 : 32;
+  const btnStyle = (disabled) => ({
+    width: sz, height: sz, borderRadius: '50%',
+    background: C.bgInput, border: `0.5px solid ${C.borderInput}`,
+    color: disabled ? C.tableBorder : C.textBody,
+    fontSize: mobile ? 20 : 16, fontWeight: 500,
+    opacity: disabled ? 0.35 : 1, cursor: disabled ? 'not-allowed' : 'pointer',
+    display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+  });
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: mobile ? 10 : 6 }}>
+      <button onClick={() => onChange(Math.max(min, value - 1))} disabled={value <= min} style={btnStyle(value <= min)}>−</button>
+      <span style={{ fontSize: mobile ? 18 : 16, fontWeight: 600, color: C.textDark, width: mobile ? 28 : 24, textAlign: 'center' }}>{value}</span>
+      <button onClick={() => onChange(Math.min(max, value + 1))} disabled={value >= max} style={btnStyle(value >= max)}>+</button>
+    </div>
+  );
+}
+
+// ─── TRUMP SELECTOR ───────────────────────────────────────────────────────────
+function TrumpSelector({ value, onChange }) {
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+      {SUITS.map(suit => {
+        const sel = value === suit.key;
+        return (
+          <button key={suit.key} onClick={() => onChange(suit.key)} style={{
+            display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '10px 4px',
+            borderRadius: 10, border: `0.5px solid ${sel ? C.primary : C.borderInput}`,
+            background: sel ? C.primaryLight : C.bgInput,
+            cursor: 'pointer', transition: 'all 0.15s', minHeight: 44,
+          }}>
+            <span style={{ fontSize: 22, color: suit.red ? '#A32D2D' : C.textDark, lineHeight: 1 }}>{suit.symbol}</span>
+            <span style={{ fontSize: 11, color: sel ? C.primary : C.muted, marginTop: 4, fontWeight: 500 }}>{suit.name}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// ─── SETUP SCREEN ─────────────────────────────────────────────────────────────
+function SetupScreen({ onStart }) {
+  const [numPlayers, setNumPlayers] = useState(4);
+  const [names, setNames]           = useState(Array.from({ length: 8 }, (_, i) => `Player ${i + 1}`));
+  const [maxCards, setMaxCards]     = useState(Math.floor(52 / 4));
+  const [trumpMode, setTrumpMode]   = useState('auto');
+
+  const isMobile  = useWindowWidth() < 820;
+  const hardMax   = Math.floor(52 / numPlayers);
+  const safeMax   = Math.min(maxCards, hardMax);
+  const totalRnds = buildRoundSequence(safeMax).length;
+
+  const activePlayers = useMemo(() =>
+    names.slice(0, numPlayers).map((name, i) => ({ id: `p${i}`, name: name.trim() || `Player ${i + 1}` })),
+    [names, numPlayers]
+  );
+
+  function changeNumPlayers(n) { setNumPlayers(n); setMaxCards(Math.floor(52 / n)); }
+  function handleStart() {
+    onStart({ players: activePlayers, roundSequence: buildRoundSequence(safeMax), maxCards: safeMax, trumpMode });
+  }
+
+  const btnSz = isMobile ? 44 : 34;
+
+  const sectionLabel = (text) => (
+    <div style={{ color: C.muted, fontSize: 11, fontWeight: 500, textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: 8 }}>{text}</div>
+  );
+  const counterBtn = (lbl, onClick, disabled) => (
+    <button onClick={onClick} disabled={disabled} style={{
+      width: btnSz, height: btnSz, borderRadius: 10, background: C.bgInput,
+      border: `0.5px solid ${C.borderInput}`, color: disabled ? C.tableBorder : C.textBody,
+      fontSize: 20, fontWeight: 500, opacity: disabled ? 0.4 : 1,
+      cursor: disabled ? 'not-allowed' : 'pointer',
+      display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+    }}>{lbl}</button>
+  );
+
+  return (
+    <div style={{ minHeight: '100vh', background: C.bgPage, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+      <div className="setup-layout" style={{ width: '100%', maxWidth: 960 }}>
+
+        {/* ── Config panel ── */}
+        <div style={{
+          background: C.bgPanel, border: `0.5px solid ${C.border}`, borderRadius: 14,
+          overflow: 'hidden', flexShrink: 0, width: '100%',
+          ...(isMobile ? {} : { maxWidth: 360 }),
+        }}>
+          {/* Header */}
+          <div style={{ background: C.primary, padding: '22px 24px', textAlign: 'center' }}>
+            <h1 style={{ color: '#C0DD97', fontSize: 20, fontWeight: 500, margin: 0, letterSpacing: '-0.01em' }}>Up &amp; Down the River</h1>
+            <p style={{ color: '#97C459', fontSize: 13, fontWeight: 400, marginTop: 4, marginBottom: 0 }}>Score Tracker</p>
+          </div>
+
+          <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: 18 }}>
+
+            {/* Players */}
+            <div>
+              {sectionLabel('Players')}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                {counterBtn('−', () => changeNumPlayers(Math.max(MIN_PLAYERS, numPlayers - 1)), numPlayers <= MIN_PLAYERS)}
+                <div style={{ background: C.primaryLight, color: C.primary, fontWeight: 700, fontSize: 24, width: 52, height: btnSz, borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  {numPlayers}
+                </div>
+                {counterBtn('+', () => changeNumPlayers(Math.min(MAX_PLAYERS, numPlayers + 1)), numPlayers >= MAX_PLAYERS)}
+              </div>
+            </div>
+
+            {/* Player names */}
+            <div>
+              {sectionLabel('Player Names')}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {Array.from({ length: numPlayers }).map((_, i) => (
+                  <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{
+                      width: 26, height: 26, borderRadius: '50%', flexShrink: 0,
+                      background: i === 0 ? C.primary : C.tableBorder,
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      color: 'white', fontSize: 12, fontWeight: 700,
+                    }}>{i + 1}</div>
+                    <input
+                      value={names[i]}
+                      onChange={e => { const n = [...names]; n[i] = e.target.value; setNames(n); }}
+                      placeholder={`Player ${i + 1}`}
+                      style={{
+                        flex: 1, background: C.bgInput, border: `0.5px solid ${C.borderInput}`,
+                        borderRadius: 8, padding: '10px 12px', fontSize: 14, color: C.textDark,
+                        fontWeight: 400, minHeight: 44,
+                      }}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Max cards */}
+            <div>
+              {sectionLabel('Max Cards')}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                {counterBtn('−', () => setMaxCards(Math.max(START_CARDS + 1, safeMax - 1)), safeMax <= START_CARDS + 1)}
+                <div style={{ background: C.primaryLight, color: C.primary, fontWeight: 700, fontSize: 24, width: 52, height: btnSz, borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  {safeMax}
+                </div>
+                {counterBtn('+', () => setMaxCards(Math.min(hardMax, safeMax + 1)), safeMax >= hardMax)}
+              </div>
+              <p style={{ color: C.muted, fontSize: 12, marginTop: 6 }}>{totalRnds} rounds · 5 → {safeMax} → 5 · max {hardMax}</p>
+            </div>
+
+            {/* Trump mode */}
+            <div>
+              {sectionLabel('Trump Selection')}
+              <div style={{ display: 'flex', background: C.bgInput, borderRadius: 10, padding: 3, gap: 3, border: `0.5px solid ${C.borderInput}` }}>
+                {[['auto','🎲 Auto-draw'],['manual','🃏 Player Declares']].map(([mode, txt]) => (
+                  <button key={mode} onClick={() => setTrumpMode(mode)} style={{
+                    flex: 1, padding: '10px 4px', borderRadius: 8, fontSize: 13, fontWeight: 500,
+                    background: trumpMode === mode ? C.primaryLight : 'transparent',
+                    color: trumpMode === mode ? C.primary : C.muted,
+                    border: trumpMode === mode ? `0.5px solid ${C.primary}` : '0.5px solid transparent',
+                    transition: 'all 0.15s', cursor: 'pointer', minHeight: 44,
+                  }}>{txt}</button>
+                ))}
+              </div>
+              <p style={{ color: C.muted, fontSize: 12, marginTop: 6, lineHeight: 1.5 }}>
+                {trumpMode === 'auto'
+                  ? 'System randomly draws a trump suit each round.'
+                  : 'The dealer announces trump before bidding begins.'}
+              </p>
+            </div>
+
+            {/* Scoring */}
+            <div style={{ background: C.bgInput, borderRadius: 10, padding: '10px 12px', fontSize: 13, color: C.textBody, lineHeight: 1.8 }}>
+              <div style={{ fontWeight: 500, color: C.textDark, marginBottom: 4 }}>Scoring</div>
+              <div>✅ Exact bid ≥ 1 → <strong>10 + tricks bid</strong></div>
+              <div>✅ Exact bid of 0 → <strong>5 pts</strong></div>
+              <div>❌ Miss → <strong>1 pt per trick won</strong></div>
+            </div>
+
+            {/* Start */}
+            <button onClick={handleStart} style={{
+              width: '100%', padding: '14px', background: C.primary, color: C.primaryLight,
+              borderRadius: 10, fontWeight: 600, fontSize: 15, cursor: 'pointer',
+              border: 'none', minHeight: 44,
+            }}>Start Game →</button>
+
+          </div>
+        </div>
+
+        {/* ── Table preview ── */}
+        <div style={{ flex: 1, minWidth: 280 }}>
+          <div style={{ background: C.bgPanel, border: `0.5px solid ${C.border}`, borderRadius: 14, overflow: 'hidden' }}>
+            <div style={{ padding: '14px 16px 4px', borderBottom: `0.5px solid ${C.border}` }}>
+              <div style={{ color: C.muted, fontSize: 11, fontWeight: 500, textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: 8 }}>Table Preview</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 14, fontSize: 13, color: C.textBody }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><DealerChip /> <span>Dealer</span></span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><FirstBidderChip /> <span>First bidder</span></span>
+              </div>
+            </div>
+            <PokerTable
+              players={activePlayers} dealerIdx={0}
+              firstBidderIdx={numPlayers > 1 ? 1 : 0}
+              gameData={null} setupMode={true} trumpSuit={null}
+            />
+          </div>
+        </div>
+
+      </div>
+    </div>
+  );
+}
+
+// ─── GAME SCREEN ──────────────────────────────────────────────────────────────
+function GameScreen({ players, roundSequence, trumpMode, onReset }) {
+  const totalRounds = roundSequence.length;
+  const isMobile    = useWindowWidth() < 820;
+
+  const [rounds,          setRounds]          = useState([]);
+  const [currentRoundIdx, setCurrentRoundIdx] = useState(0);
+  const [dealerIdx,       setDealerIdx]       = useState(0);
+  const [phase,           setPhase]           = useState(() => trumpMode === 'auto' ? 'bidding' : 'trump');
+  const [trumpSuit,       setTrumpSuit]       = useState(() => trumpMode === 'auto' ? randomTrump() : null);
+  const [bids,            setBids]            = useState({});
+  const [tricks,          setTricks]          = useState({});
+  const [bidderPos,       setBidderPos]       = useState(0);
+
+  const cards      = roundSequence[currentRoundIdx];
+  const isGameOver = currentRoundIdx >= totalRounds;
+
+  useEffect(() => {
+    const zero = {};
+    players.forEach(p => (zero[p.id] = 0));
+    setBids({ ...zero }); setTricks({ ...zero });
+    if (trumpMode === 'auto') { setTrumpSuit(randomTrump()); setPhase('bidding'); }
+    else { setTrumpSuit(null); setPhase('trump'); }
+    setBidderPos(0);
+  }, [currentRoundIdx]); // eslint-disable-line
+
+  const bidOrder     = useMemo(() => biddingOrder(players.length, dealerIdx), [players.length, dealerIdx]);
+  const firstBidIdx  = bidOrder[0];
+  const sumOtherBids = useMemo(() =>
+    bidOrder.slice(0, -1).reduce((s, idx) => s + (bids[players[idx].id] ?? 0), 0),
+    [bids, bidOrder, players]
+  );
+  const forbiddenBid = cards - sumOtherBids;
+  const totalTricks  = players.reduce((s, p) => s + (tricks[p.id] ?? 0), 0);
+  const tricksValid  = totalTricks === cards;
+
+  const totals   = useMemo(() => cumulativeScores(players, rounds), [players, rounds]);
+  const rankings = useMemo(() => getRankings(players, totals), [players, totals]);
+
+  const gameData = useMemo(() => {
+    const d = {};
+    players.forEach(p => {
+      d[p.id] = { total: totals[p.id], rank: rankings[p.id], bid: bids[p.id] ?? 0, tricks: tricks[p.id] ?? 0, phase };
+    });
+    return d;
+  }, [players, totals, rankings, bids, tricks, phase]);
+
+  function cancelBids() {
+    const zero = {};
+    players.forEach(p => (zero[p.id] = 0));
+    setBids({ ...zero }); setBidderPos(0);
+  }
+  function confirmLastBid() {
+    const lastPlayerIdx = bidOrder[bidOrder.length - 1];
+    const lastPlayerId  = players[lastPlayerIdx].id;
+    if (bids[lastPlayerId] === forbiddenBid && forbiddenBid >= 0 && forbiddenBid <= cards) {
+      alert(`${players[lastPlayerIdx].name} cannot bid ${forbiddenBid} — total bids would equal cards dealt.`);
+      return;
+    }
+    setPhase('tricks');
+  }
+  function confirmTricks() {
+    if (!tricksValid) return;
+    const scores = {};
+    players.forEach(p => { scores[p.id] = computeScore(bids[p.id] ?? 0, tricks[p.id] ?? 0); });
+    setRounds(prev => [...prev, { roundIdx: currentRoundIdx, cards, trumpSuit, dealerIdx, bids: { ...bids }, tricks: { ...tricks }, scores }]);
+    if (currentRoundIdx + 1 >= totalRounds) {
+      setCurrentRoundIdx(totalRounds);
+    } else {
+      setCurrentRoundIdx(i => i + 1);
+      setDealerIdx(d => (d + 1) % players.length);
+    }
+  }
+
+  // ── Game over ──
+  if (isGameOver) {
+    const sorted  = [...players].sort((a, b) => totals[b.id] - totals[a.id]);
+    const winners = sorted.filter(p => totals[p.id] === totals[sorted[0].id]);
+    const medals  = ['🥇','🥈','🥉','4️⃣','5️⃣','6️⃣','7️⃣','8️⃣'];
+    return (
+      <div style={{ minHeight: '100vh', background: C.bgPage, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+        <div style={{ background: C.bgPanel, border: `0.5px solid ${C.border}`, borderRadius: 14, overflow: 'hidden', width: '100%', maxWidth: 400 }}>
+          <div style={{ background: C.primary, padding: '28px 24px', textAlign: 'center' }}>
+            <div style={{ fontSize: 40, marginBottom: 8 }}>🏆</div>
+            <h2 style={{ color: '#C0DD97', fontSize: 20, fontWeight: 600, margin: 0 }}>Game Over</h2>
+            <p style={{ color: '#97C459', fontSize: 14, marginTop: 6, marginBottom: 0 }}>
+              {winners.map(w => w.name).join(' & ')} win{winners.length > 1 ? '' : 's'}!
+            </p>
+          </div>
+          <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {sorted.map((p, i) => (
+              <div key={p.id} style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                padding: '10px 12px', borderRadius: 8,
+                background: i === 0 ? C.primaryLight : C.bgInput,
+                border: `0.5px solid ${i === 0 ? C.primary : C.border}`,
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <span style={{ fontSize: 20 }}>{medals[i]}</span>
+                  <span style={{ fontWeight: 500, color: C.textDark, fontSize: 15 }}>{p.name}</span>
+                </div>
+                <span style={{ fontWeight: 700, color: i === 0 ? C.primary : C.textBody, fontSize: 16 }}>{totals[p.id]} pts</span>
+              </div>
+            ))}
+            <button onClick={onReset} style={{
+              marginTop: 4, width: '100%', padding: '13px', background: C.primary, color: C.primaryLight,
+              borderRadius: 10, fontWeight: 600, fontSize: 15, cursor: 'pointer', border: 'none', minHeight: 44,
+            }}>New Game</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ── Active game ──
+  const suit          = SUITS.find(s => s.key === trumpSuit);
+  const sortedPlayers = [...players].sort((a, b) => totals[b.id] - totals[a.id]);
+  const isLastActive  = bidderPos === bidOrder.length - 1;
+  const activeBid     = bids[players[bidOrder[bidderPos]]?.id] ?? 0;
+
+  // Button sizes scale up on mobile for 44px touch targets
+  const bidBtnSz = isMobile ? 44 : 28;
+  const bidBtnFs = isMobile ? 20 : 16;
+
+  const panelLabel = (txt) => (
+    <div style={{ color: C.muted, fontSize: 11, fontWeight: 500, textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: 10 }}>{txt}</div>
+  );
+
+  return (
+    <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', background: C.bgPage, overflow: 'hidden' }}>
+
+      {/* ── Top bar ── */}
+      <div style={{
+        height: 56, flexShrink: 0, background: C.bgPanel, borderBottom: `0.5px solid ${C.border}`,
+        display: 'flex', alignItems: 'center', padding: '0 12px', gap: 6, overflowX: 'auto',
+      }} className="no-scrollbar">
+        <span style={{ color: C.textDark, fontSize: 14, fontWeight: 500, whiteSpace: 'nowrap', marginRight: 2 }}>Up &amp; Down</span>
+        <span style={{ background: C.primaryLight, color: C.primary, borderRadius: 13, padding: '3px 9px', fontSize: 12, fontWeight: 500, whiteSpace: 'nowrap', flexShrink: 0 }}>
+          R{currentRoundIdx + 1}/{totalRounds}
+        </span>
+        <span style={{ background: C.primaryLight, color: C.primary, borderRadius: 13, padding: '3px 9px', fontSize: 12, fontWeight: 500, whiteSpace: 'nowrap', flexShrink: 0 }}>
+          {cards} cards
+        </span>
+        {suit && (
+          <span style={{ background: '#FCEBEB', color: '#A32D2D', borderRadius: 13, padding: '3px 9px', fontSize: 12, fontWeight: 500, whiteSpace: 'nowrap', flexShrink: 0 }}>
+            {suit.symbol} {suit.name}
+          </span>
+        )}
+        <div style={{ flex: 1 }} />
+        <button
+          onClick={() => { if (window.confirm('End this game and return to setup?')) onReset(); }}
+          style={{
+            background: C.bgInput, border: `0.5px solid ${C.border}`, borderRadius: 10,
+            color: C.muted, padding: '6px 12px', fontSize: 13, fontWeight: 500, cursor: 'pointer',
+            whiteSpace: 'nowrap', flexShrink: 0, minHeight: 36,
+          }}>End Game</button>
+      </div>
+
+      {/* ── Main area ── */}
+      <div
+        style={{
+          flex: 1, display: 'flex',
+          flexDirection: isMobile ? 'column' : 'row',
+          gap: 12, padding: 12,
+          overflow: isMobile ? 'auto' : 'hidden',
+          minHeight: 0,
+        }}
+        className="no-scrollbar"
+      >
+        {/* Table */}
+        <div style={{ flex: isMobile ? 'none' : 1, minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
+          <PokerTable
+            players={players} dealerIdx={dealerIdx}
+            firstBidderIdx={firstBidIdx} gameData={gameData}
+            setupMode={false} trumpSuit={trumpSuit}
+          />
+        </div>
+
+        {/* ── Right / bottom panel ── */}
+        <div
+          style={{
+            width: isMobile ? '100%' : 284, flexShrink: 0,
+            display: 'flex', flexDirection: 'column', gap: 10,
+            overflowY: isMobile ? 'visible' : 'auto',
+          }}
+          className="no-scrollbar"
+        >
+
+          {/* STANDINGS */}
+          <div style={{ background: C.bgPanel, border: `0.5px solid ${C.border}`, borderRadius: 10, padding: '12px 12px 10px', flexShrink: 0 }}>
+            {panelLabel('Standings')}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {sortedPlayers.map((p, i) => {
+                const isFirst = i === 0, isTop3 = i < 3;
+                return (
+                  <div key={p.id} style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                    padding: isMobile ? '8px 10px' : '5px 8px', borderRadius: 6, fontSize: 13,
+                    background: isFirst ? C.primaryLight : C.bgInput,
+                    color: isFirst ? C.primary : isTop3 ? C.textBody : C.tableBorder,
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 11, fontWeight: 500, minWidth: 24 }}>{ordinal(i + 1)}</span>
+                      <span style={{ fontWeight: isFirst ? 600 : 400 }}>{p.name}</span>
+                    </div>
+                    <span style={{ fontWeight: 600 }}>{totals[p.id]} pts</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* ACTION: Declare Trump */}
+          {phase === 'trump' && (
+            <div style={{ background: C.bgPanel, border: `0.5px solid ${C.border}`, borderRadius: 10, padding: '12px 12px 10px' }}>
+              {panelLabel('Declare Trump')}
+              <p style={{ color: C.textBody, fontSize: 13, marginBottom: 12 }}>
+                <strong style={{ color: C.textDark }}>{players[dealerIdx].name}</strong> (dealer) announces the trump suit.
+              </p>
+              <TrumpSelector value={trumpSuit} onChange={setTrumpSuit} />
+              <button onClick={() => { if (trumpSuit) setPhase('bidding'); }} disabled={!trumpSuit} style={{
+                width: '100%', marginTop: 12, padding: '12px',
+                background: trumpSuit ? C.primary : C.bgInput,
+                color: trumpSuit ? C.primaryLight : C.muted,
+                borderRadius: 10, fontWeight: 600, fontSize: 14,
+                cursor: trumpSuit ? 'pointer' : 'not-allowed',
+                border: `0.5px solid ${trumpSuit ? C.primary : C.borderInput}`,
+                transition: 'all 0.15s', minHeight: 44,
+              }}>Confirm Trump →</button>
+            </div>
+          )}
+
+          {/* ACTION: Bidding */}
+          {phase === 'bidding' && (
+            <div style={{ background: C.bgPanel, border: `0.5px solid ${C.border}`, borderRadius: 10, padding: '12px 12px 10px' }}>
+              {panelLabel('Enter Bids')}
+              <p style={{ color: C.textBody, fontSize: 13, marginBottom: 10 }}>
+                Bidding: <strong style={{ color: C.textDark }}>{players[bidOrder[bidderPos]].name}</strong>
+                {isLastActive && <span style={{ color: '#A32D2D', marginLeft: 4 }}>(dealer — bids last)</span>}
+              </p>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: isMobile ? 8 : 5 }}>
+                {players.map((p, playerIdx) => {
+                  const orderPos   = bidOrder.indexOf(playerIdx);
+                  const isActive   = orderPos === bidderPos;
+                  const isLocked   = orderPos < bidderPos;
+                  const isNext     = orderPos === bidderPos + 1;
+                  const bid        = bids[p.id] ?? 0;
+                  const isLast     = orderPos === bidOrder.length - 1;
+                  const fbd        = isLast && forbiddenBid >= 0 && forbiddenBid <= cards ? forbiddenBid : null;
+                  const nextActive = isNext && activeBid > 0;
+
+                  return (
+                    <div key={p.id} style={{
+                      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                      padding: isMobile ? '10px 12px' : '8px 10px', borderRadius: 8,
+                      background: isActive ? C.primaryLight : C.bgInput,
+                      border: `0.5px solid ${isActive ? C.primary : isLocked ? C.borderInput : C.border}`,
+                      opacity: (!isActive && !isLocked && !isNext) ? 0.5 : 1,
+                      transition: 'all 0.15s', minHeight: isMobile ? 56 : 'auto',
+                    }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                          <span style={{ fontWeight: 500, fontSize: 14, color: isActive ? C.primary : C.textDark }}>
+                            {p.name}
+                          </span>
+                          {playerIdx === dealerIdx && (
+                            <span style={{ background: C.chipDealer, color: 'white', fontSize: 9, fontWeight: 700, padding: '1px 5px', borderRadius: 9999 }}>D</span>
+                          )}
+                          {playerIdx === firstBidIdx && (
+                            <span style={{ background: C.chipFirst, color: 'white', fontSize: 9, fontWeight: 700, padding: '1px 5px', borderRadius: 9999 }}>
+                              1<sup style={{ fontSize: '0.65em', verticalAlign: 'super', lineHeight: 0 }}>st</sup>
+                            </span>
+                          )}
+                        </div>
+                        {isLocked && <div style={{ color: C.primary, fontSize: 12, marginTop: 1 }}>✓ Locked in</div>}
+                        {isActive && fbd !== null && <div style={{ color: '#A32D2D', fontSize: 12, marginTop: 1 }}>Cannot bid {fbd}</div>}
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: isMobile ? 8 : 5, flexShrink: 0 }}>
+                        <button
+                          onClick={() => setBids(prev => ({ ...prev, [p.id]: Math.max(0, (prev[p.id] ?? 0) - 1) }))}
+                          disabled={!isActive || bid <= 0}
+                          style={{
+                            width: bidBtnSz, height: bidBtnSz, borderRadius: '50%', fontSize: bidBtnFs, fontWeight: 500,
+                            background: (isActive && bid > 0) ? C.primary : C.bgInput,
+                            border: `0.5px solid ${C.borderInput}`,
+                            color: (isActive && bid > 0) ? 'white' : C.tableBorder,
+                            opacity: (!isActive || bid <= 0) ? 0.35 : 1,
+                            cursor: (!isActive || bid <= 0) ? 'not-allowed' : 'pointer',
+                            display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+                          }}>−</button>
+                        <span style={{ fontSize: bidBtnFs - 1, fontWeight: 600, color: isActive ? C.primary : C.textDark, width: bidBtnSz - 6, textAlign: 'center' }}>
+                          {isActive || isLocked ? bid : '—'}
+                        </span>
+                        <button
+                          onClick={() => {
+                            if (isActive) { if (bid < cards) setBids(prev => ({ ...prev, [p.id]: (prev[p.id] ?? 0) + 1 })); }
+                            else if (nextActive) { setBids(prev => ({ ...prev, [p.id]: 1 })); setBidderPos(pos => pos + 1); }
+                          }}
+                          disabled={isActive ? bid >= cards : !nextActive}
+                          style={{
+                            width: bidBtnSz, height: bidBtnSz, borderRadius: '50%', fontSize: bidBtnFs, fontWeight: 500,
+                            background: (nextActive || (isActive && bid < cards)) ? C.primary : C.bgInput,
+                            border: `0.5px solid ${nextActive ? C.primary : C.borderInput}`,
+                            color: (nextActive || (isActive && bid < cards)) ? 'white' : C.tableBorder,
+                            opacity: (isActive && bid >= cards) || (!isActive && !nextActive) ? 0.35 : 1,
+                            cursor: (isActive && bid >= cards) || (!isActive && !nextActive) ? 'not-allowed' : 'pointer',
+                            display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+                            boxShadow: nextActive ? `0 0 0 3px ${C.primaryLight}` : 'none',
+                          }}>+</button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {isLastActive && (
+                <button onClick={confirmLastBid} style={{
+                  width: '100%', marginTop: 10, padding: '12px',
+                  background: C.primary, color: C.primaryLight,
+                  borderRadius: 10, fontWeight: 600, fontSize: 14,
+                  cursor: 'pointer', border: 'none', minHeight: 44,
+                }}>✓ Confirm All Bids</button>
+              )}
+              <button onClick={cancelBids} style={{
+                width: '100%', marginTop: 6, padding: '10px', background: 'transparent',
+                color: C.muted, border: `0.5px solid ${C.border}`,
+                borderRadius: 10, fontSize: 13, fontWeight: 500, cursor: 'pointer', minHeight: 44,
+              }}>↺ Re-bid from Start</button>
+            </div>
+          )}
+
+          {/* ACTION: Tricks */}
+          {phase === 'tricks' && (
+            <div style={{ background: C.bgPanel, border: `0.5px solid ${C.border}`, borderRadius: 10, padding: '12px 12px 10px' }}>
+              {panelLabel('Tricks Won')}
+              <p style={{ color: C.textBody, fontSize: 13, marginBottom: 10 }}>
+                Total must equal <strong style={{ color: C.textDark }}>{cards}</strong>.
+              </p>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: isMobile ? 8 : 5 }}>
+                {players.map(p => {
+                  const bid = bids[p.id] ?? 0;
+                  const won = tricks[p.id] ?? 0;
+                  const hit = won === bid;
+                  return (
+                    <div key={p.id} style={{
+                      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                      padding: isMobile ? '10px 12px' : '8px 10px', borderRadius: 8,
+                      background: hit ? C.primaryLight : C.bgInput,
+                      border: `0.5px solid ${hit ? C.primary : C.border}`,
+                      minHeight: isMobile ? 60 : 'auto',
+                    }}>
+                      <div>
+                        <div style={{ fontWeight: 500, fontSize: 14, color: C.textDark }}>{p.name}</div>
+                        <div style={{ fontSize: 12, marginTop: 1, color: hit ? C.primary : '#A32D2D' }}>
+                          Bid {bid}{hit ? (bid === 0 ? ' · +5' : ` · +${10 + bid}`) : ` · miss +${won}`}
+                        </div>
+                      </div>
+                      <NumberPicker
+                        value={tricks[p.id] ?? 0} min={0} max={cards} mobile={isMobile}
+                        onChange={val => setTricks(prev => ({ ...prev, [p.id]: val }))} />
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 10, fontSize: 13, padding: '0 2px' }}>
+                <span style={{ color: tricksValid ? C.primary : C.textBody }}>
+                  Total: <strong>{totalTricks}</strong> / {cards}
+                </span>
+                {!tricksValid && (
+                  <span style={{ color: '#A32D2D', fontSize: 12 }}>
+                    {totalTricks < cards ? `${cards - totalTricks} more needed` : `${totalTricks - cards} too many`}
+                  </span>
+                )}
+                {tricksValid && <span style={{ color: C.primary, fontSize: 12, fontWeight: 500 }}>✓ Valid</span>}
+              </div>
+
+              <button onClick={confirmTricks} disabled={!tricksValid} style={{
+                width: '100%', marginTop: 10, padding: '12px',
+                background: tricksValid ? C.primary : C.bgInput,
+                color: tricksValid ? C.primaryLight : C.muted,
+                borderRadius: 10, fontWeight: 600, fontSize: 14,
+                cursor: tricksValid ? 'pointer' : 'not-allowed',
+                border: `0.5px solid ${tricksValid ? C.primary : C.borderInput}`,
+                transition: 'all 0.15s', minHeight: 44,
+              }}>
+                {currentRoundIdx + 1 < totalRounds ? 'Next Round →' : 'Finish Game →'}
+              </button>
+            </div>
+          )}
+
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── ROOT ─────────────────────────────────────────────────────────────────────
+function App() {
+  const [config, setConfig] = useState(null);
+  if (!config) return <SetupScreen onStart={setConfig} />;
+  return (
+    <GameScreen
+      players={config.players}
+      roundSequence={config.roundSequence}
+      trumpMode={config.trumpMode}
+      onReset={() => setConfig(null)}
+    />
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+
+<!-- Service Worker registration -->
+<script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('sw.js')
+        .then(function (reg) {
+          console.log('[PWA] Service worker registered. Scope:', reg.scope);
+        })
+        .catch(function (err) {
+          console.error('[PWA] Service worker registration failed:', err);
+        });
+    });
+  }
+</script>
+
+</body>
+</html>

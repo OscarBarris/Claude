@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm create:*)",
+      "Read(//opt/homebrew/**)",
+      "Read(//Users/oscarbarris/Documents/LBS/Claude Code Shenanigans/$HOME/.nvm/versions/**)",
+      "Read(//Users/oscarbarris/Documents/LBS/Claude Code Shenanigans/$HOME/.volta/**)",
+      "Bash(echo $PATH)",
+      "Bash(export PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\")",
+      "Bash(npm --version)",
+      "Bash(python3:*)"
+    ]
+  }
+}
